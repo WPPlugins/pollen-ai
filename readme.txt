@@ -4,7 +4,7 @@ Tags: ai, agents, seo, schema, llms.txt
 Requires at least: 6.3
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.7.0
+Stable tag: 1.7.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -89,6 +89,10 @@ one-second timeout, and nothing blocks page rendering.
 4. Proof it works: AI visits on your store, what Pollen did recently, and the one thing that needs you.
 
 == Changelog ==
+
+= 1.7.1 =
+* The plugin now activates on any WordPress site and guides you to install
+  or activate WooCommerce instead of refusing to activate without it.
 
 = 1.7.0 =
 * Cart handoff for AI agents: a single link (?pollen_cart=ID:QTY,ID:QTY) can

@@ -3,20 +3,24 @@
  * Plugin Name: Pollen AI by Elytron Labs
  * Plugin URI: https://pollen.elytron.in
  * Description: Make your WooCommerce store agent-ready. Pollen enriches your catalog with AI, scores every product for agent readiness, and serves your store to AI agents (ChatGPT, Claude, Perplexity) — this plugin renders the enriched data on your storefront and connects your store in one click.
- * Version: 1.7.0
+ * Version: 1.7.1
  * Author: Elytron Labs
  * Author URI: https://elytron.in
  * License: GPLv2 or later
  * Text Domain: pollen-ai
  * Requires at least: 6.3
  * Requires PHP: 7.4
- * Requires Plugins: woocommerce
  * WC requires at least: 7.0
  */
 
+// No `Requires Plugins: woocommerce` header on purpose: the hard dependency
+// block reads as "plugin doesn't work" anywhere WooCommerce isn't preinstalled.
+// The plugin activates on any site and walks the user to WooCommerce itself
+// (notice + guided settings screen); every WC call is runtime-guarded.
+
 defined('ABSPATH') || exit;
 
-define('POLLEN_VERSION', '1.7.0');
+define('POLLEN_VERSION', '1.7.1');
 define('POLLEN_APP_URL', 'https://pollen.elytron.in');
 define('POLLEN_LLMS_CACHE_KEY', 'pollen_llms_txt_cache');
 define('POLLEN_LLMS_CACHE_TTL', 12 * HOUR_IN_SECONDS);
@@ -26,6 +30,58 @@ add_action('before_woocommerce_init', function () {
     if (class_exists(\Automattic\WooCommerce\Utilities\FeaturesUtil::class)) {
         \Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility('custom_order_tables', __FILE__, true);
     }
+});
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * WooCommerce dependency: activate anywhere, guide — never block
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/**
+ * Best next step toward a working WooCommerce, for the current user's caps:
+ * install it, activate it, or ask an admin. Returns { url, label } or null.
+ */
+function pollen_wc_setup_action() {
+    if (class_exists('WooCommerce')) {
+        return null;
+    }
+    $installed = file_exists(WP_PLUGIN_DIR . '/woocommerce/woocommerce.php');
+    if ($installed && current_user_can('activate_plugins')) {
+        return array(
+            'url'   => wp_nonce_url(self_admin_url('plugins.php?action=activate&plugin=woocommerce%2Fwoocommerce.php'), 'activate-plugin_woocommerce/woocommerce.php'),
+            'label' => __('Activate WooCommerce', 'pollen-ai'),
+        );
+    }
+    if (!$installed && current_user_can('install_plugins')) {
+        return array(
+            'url'   => wp_nonce_url(self_admin_url('update.php?action=install-plugin&plugin=woocommerce'), 'install-plugin_woocommerce'),
+            'label' => __('Install WooCommerce', 'pollen-ai'),
+        );
+    }
+    return null;
+}
+
+add_action('admin_notices', function () {
+    if (class_exists('WooCommerce')) {
+        return;
+    }
+    $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+    if ($screen && 'settings_page_pollen' === $screen->id) {
+        return; // the settings page carries its own guided banner
+    }
+    $action = pollen_wc_setup_action();
+    ?>
+    <div class="notice notice-warning">
+        <p>
+            <strong>Pollen:</strong>
+            <?php esc_html_e('Pollen makes your WooCommerce catalog readable by AI agents, and WooCommerce is not active on this site yet.', 'pollen-ai'); ?>
+            <?php if ($action) : ?>
+                <a href="<?php echo esc_url($action['url']); ?>"><?php echo esc_html($action['label']); ?></a>
+            <?php else : ?>
+                <?php esc_html_e('Ask a site administrator to install and activate WooCommerce.', 'pollen-ai'); ?>
+            <?php endif; ?>
+        </p>
+    </div>
+    <?php
 });
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -622,7 +678,19 @@ function pollen_render_settings_page() {
         <h1>Pollen</h1>
         <p>Make your store discoverable, recommendable, and buyable by AI agents.</p>
 
-        <?php if ($enriched > 0) : ?>
+        <?php if (!class_exists('WooCommerce')) : ?>
+            <?php $wc_action = pollen_wc_setup_action(); ?>
+            <div class="notice notice-warning inline"><p>
+                <?php esc_html_e('Pollen enriches and serves a WooCommerce catalog, and WooCommerce is not active on this site yet. Set it up first — Pollen takes over from there.', 'pollen-ai'); ?>
+            </p></div>
+            <?php if ($wc_action) : ?>
+                <p><a href="<?php echo esc_url($wc_action['url']); ?>" class="button button-primary">
+                    <?php echo esc_html($wc_action['label']); ?>
+                </a></p>
+            <?php else : ?>
+                <p><?php esc_html_e('Ask a site administrator to install and activate WooCommerce, then come back here to connect.', 'pollen-ai'); ?></p>
+            <?php endif; ?>
+        <?php elseif ($enriched > 0) : ?>
             <div class="notice notice-success inline"><p>
                 <strong><?php echo esc_html($enriched); ?> products</strong> carry Pollen enrichment.
                 Your agent API endpoint: <code><?php echo esc_html($mcp_url); ?></code>
