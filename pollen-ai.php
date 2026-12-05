@@ -3,7 +3,7 @@
  * Plugin Name: Pollen AI by Elytron Labs
  * Plugin URI: https://pollen.elytron.in
  * Description: Make your WooCommerce store agent-ready. Pollen enriches your catalog with AI, scores every product for agent readiness, and serves your store to AI agents (ChatGPT, Claude, Perplexity) — this plugin renders the enriched data on your storefront and connects your store in one click.
- * Version: 1.7.1
+ * Version: 1.7.4
  * Author: Elytron Labs
  * Author URI: https://elytron.in
  * License: GPLv2 or later
@@ -20,7 +20,7 @@
 
 defined('ABSPATH') || exit;
 
-define('POLLEN_VERSION', '1.7.1');
+define('POLLEN_VERSION', '1.7.4');
 define('POLLEN_APP_URL', 'https://pollen.elytron.in');
 define('POLLEN_LLMS_CACHE_KEY', 'pollen_llms_txt_cache');
 define('POLLEN_LLMS_CACHE_TTL', 12 * HOUR_IN_SECONDS);
@@ -121,6 +121,79 @@ add_action('wp_head', function () {
         . wp_json_encode($decoded, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE)
         . "</script>\n";
 }, 20);
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * 1b. Visible product details from Pollen's structured facts
+ *
+ * Browsing agents (Meta's Muse reads pages through the browser's accessibility
+ * tree; Profound, Oct 2026) see visible text, not JSON-LD or meta fields. This
+ * renders the enriched facts as a plain definition list under the short
+ * description, so every enrichment is readable by a human and by an agent
+ * driving a browser. Additive only: the merchant's own title and description
+ * are never touched (Pollen invariant). Toggle: Settings → Pollen.
+ * ──────────────────────────────────────────────────────────────────────── */
+function pollen_details_facts($post_id, $limit = 12) {
+    $raw = get_post_meta($post_id, 'pollen_structured_facts', true);
+    if (empty($raw)) {
+        return [];
+    }
+    $facts = is_array($raw) ? $raw : json_decode($raw, true);
+    if (!is_array($facts)) {
+        return [];
+    }
+    // Feed-only or duplicate attributes a shopper already sees elsewhere on the page.
+    $skip = ['price', 'price range', 'category', 'product type', 'available sizes', 'sizes', 'market segment', 'image context', 'sku', 'barcode', 'gtin'];
+    $out = [];
+    $seen = [];
+    foreach ($facts as $f) {
+        if (!is_array($f)) {
+            continue;
+        }
+        $attr = isset($f['attribute']) ? trim((string) $f['attribute']) : '';
+        $val = isset($f['value']) ? trim((string) $f['value']) : '';
+        if ('' === $attr || '' === $val) {
+            continue;
+        }
+        if (isset($f['confidence']) && is_numeric($f['confidence']) && (float) $f['confidence'] < 0.6) {
+            continue;
+        }
+        $key = strtolower($attr);
+        if (in_array($key, $skip, true) || isset($seen[$key])) {
+            continue;
+        }
+        $seen[$key] = true;
+        $out[] = ['attribute' => $attr, 'value' => $val];
+        if (count($out) >= $limit) {
+            break;
+        }
+    }
+    return $out;
+}
+
+add_action('woocommerce_single_product_summary', function () {
+    if ('yes' !== get_option('pollen_enable_details', 'yes')) {
+        return;
+    }
+    global $post;
+    if (!$post) {
+        return;
+    }
+    $facts = pollen_details_facts($post->ID);
+    if (empty($facts)) {
+        return;
+    }
+    ?>
+    <section class="pollen-details" aria-label="<?php esc_attr_e('Product details', 'pollen-ai'); ?>" style="margin:1em 0 1.25em;">
+        <h3 style="font-size:1em;margin:0 0 .5em;"><?php esc_html_e('Details', 'pollen-ai'); ?></h3>
+        <dl style="display:grid;grid-template-columns:max-content 1fr;column-gap:1em;row-gap:.35em;margin:0;font-size:.95em;">
+            <?php foreach ($facts as $f) : ?>
+                <dt style="font-weight:600;margin:0;"><?php echo esc_html($f['attribute']); ?></dt>
+                <dd style="margin:0;"><?php echo esc_html($f['value']); ?></dd>
+            <?php endforeach; ?>
+        </dl>
+    </section>
+    <?php
+}, 25);
 
 /* ─────────────────────────────────────────────────────────────────────────
  * 1a. Purge page cache when Pollen writes back
@@ -303,6 +376,77 @@ add_action('init', function () {
     exit;
 }, 1);
 
+/* ─────────────────────────────────────────────────
+ * 2b2. Personal agents — /.well-known/poppy.json
+ *
+ * Serves the store's Poppy (Personal Agent Protocol 1.0) discovery document
+ * on the merchant's OWN domain. It tells a personal AI agent (Meta's Muse is
+ * the first to support the protocol) how to work with this store: here, the
+ * read-only product search that Pollen hosts for it. The protocol requires
+ * the document to come from the store's own host, while the endpoints it
+ * lists may live elsewhere - the pointer lives on the store, the server on
+ * Pollen. Publishing it is not a registration and does not rank the store;
+ * it makes the store reachable in the protocol's terms. Cached like llms.txt
+ * with a stale fallback. A physical file in the web root wins.
+ * ─────────────────────────────────────────────────*/
+
+add_action('init', function () {
+    if ('yes' !== get_option('pollen_enable_poppy', 'yes')) {
+        return;
+    }
+    $path = wp_parse_url(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'] ?? '')), PHP_URL_PATH);
+    if ($path !== '/.well-known/poppy.json') {
+        return;
+    }
+
+    $body = get_transient('pollen_poppy_cache');
+    if (false === $body) {
+        $host = wp_parse_url(home_url(), PHP_URL_HOST);
+        $res = wp_remote_get(
+            POLLEN_APP_URL . '/store/' . rawurlencode($host) . '/poppy.json',
+            ['timeout' => 8]
+        );
+        if (!is_wp_error($res) && 200 === wp_remote_retrieve_response_code($res)) {
+            $body = wp_remote_retrieve_body($res);
+            set_transient('pollen_poppy_cache', $body, POLLEN_LLMS_CACHE_TTL);
+            update_option('pollen_poppy_stale', $body, false);
+        } else {
+            $body = get_option('pollen_poppy_stale', '');
+        }
+    }
+
+    $doc = empty($body) ? null : json_decode($body, true);
+    if (!is_array($doc) || empty($doc['organization']) || !is_array($doc['organization'])) {
+        return; // not connected yet, or unreadable: fall through to WP's 404
+    }
+
+    // The protocol requires organization.domain to be the host that serves
+    // this document (with its port when that is not 443). Use the host of
+    // THIS request, so www and apex each state themselves correctly.
+    $serving = strtolower(sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'] ?? '')));
+    if (!preg_match('/^[a-z0-9.-]+(:[0-9]{1,5})?$/', $serving)) {
+        $serving = strtolower((string) wp_parse_url(home_url(), PHP_URL_HOST));
+    }
+    $serving = preg_replace('/:443$/', '', $serving);
+    if ('' !== $serving) {
+        $doc['organization']['domain'] = $serving;
+    }
+    $site_name = trim(wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES));
+    if ('' !== $site_name) {
+        $doc['organization']['name'] = $site_name;
+    }
+    // An empty PHP array would print as [] - the protocol wants an object.
+    if (array_key_exists('web', $doc) && is_array($doc['web']) && empty($doc['web'])) {
+        $doc['web'] = new stdClass();
+    }
+
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: public, max-age=3600');
+    header('Access-Control-Allow-Origin: *');
+    echo wp_json_encode($doc, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON document, served as application/json
+    exit;
+}, 1);
+
 /* ─────────────────────────────────────────────────────────────────────────
  * 2c2. Multi-item cart handoff — /?pollen_cart=ID:QTY,ID:QTY
  *
@@ -459,6 +603,7 @@ function pollen_ai_bot_table() {
         'Perplexity-User'       => 'perplexity-user',  // RETRIEVE
         // Meta
         'Meta-ExternalFetcher'  => 'meta-fetch',       // RETRIEVE
+        'meta-webindexer'       => 'meta-webindexer',  // crawl: the indexer seen before Muse browses a store (Profound, Oct 2026)
         'meta-externalagent'    => 'meta',             // crawl (AI training/index)
         // Google
         'Google-CloudVertexBot' => 'google-vertex',    // crawl (Vertex AI grounding)
@@ -648,8 +793,10 @@ add_action('admin_init', function () {
     register_setting('pollen', 'pollen_enable_jsonld', $args);
     register_setting('pollen', 'pollen_enable_llms_txt', $args);
     register_setting('pollen', 'pollen_enable_mcp_card', $args);
+    register_setting('pollen', 'pollen_enable_poppy', $args);
     register_setting('pollen', 'pollen_enable_webmcp', $args);
     register_setting('pollen', 'pollen_enable_analytics', $args);
+    register_setting('pollen', 'pollen_enable_details', $args);
 });
 
 function pollen_connected_product_count() {
@@ -663,6 +810,33 @@ function pollen_connected_product_count() {
         set_transient('pollen_enriched_count', $count, 5 * MINUTE_IN_SECONDS);
     }
     return (int) $count;
+}
+
+/**
+ * Free, no-login agent-readiness scan of this site, fetched from Pollen and
+ * cached for 6 hours. Runs only on Pollen's own settings page, only while the
+ * store is not connected, so a merchant sees their score BEFORE any sign-up.
+ * No site data is sent beyond the hostname Pollen reads publicly anyway.
+ */
+function pollen_free_scan($host) {
+    $key = 'pollen_free_scan_' . md5($host);
+    $cached = get_transient($key);
+    if (is_array($cached)) {
+        return $cached;
+    }
+    $res = wp_remote_get(POLLEN_APP_URL . '/api/scan?url=' . rawurlencode($host), ['timeout' => 12]);
+    if (is_wp_error($res) || 200 !== (int) wp_remote_retrieve_response_code($res)) {
+        set_transient($key, ['ok' => false], 30 * MINUTE_IN_SECONDS);
+        return null;
+    }
+    $data = json_decode(wp_remote_retrieve_body($res), true);
+    if (!is_array($data) || empty($data['ok']) || !isset($data['score'])) {
+        set_transient($key, ['ok' => false], 30 * MINUTE_IN_SECONDS);
+        return null;
+    }
+    $slim = ['ok' => true, 'score' => (int) $data['score'], 'mode' => isset($data['mode']) ? (string) $data['mode'] : ''];
+    set_transient($key, $slim, 6 * HOUR_IN_SECONDS);
+    return $slim;
 }
 
 function pollen_render_settings_page() {
@@ -696,13 +870,38 @@ function pollen_render_settings_page() {
                 Your agent API endpoint: <code><?php echo esc_html($mcp_url); ?></code>
             </p></div>
         <?php else : ?>
-            <div class="notice notice-warning inline"><p>
-                No enriched products found yet. Connect your store to Pollen to start -
-                one click, no API keys to copy.
-            </p></div>
-            <p><a href="<?php echo esc_url($connect_url); ?>" class="button button-primary" target="_blank" rel="noopener">
-                Connect to Pollen
-            </a></p>
+            <?php $scan = pollen_free_scan($host); ?>
+            <?php if ($scan && !empty($scan['ok'])) : ?>
+                <div class="notice notice-info inline" style="padding:14px 16px;">
+                    <p style="margin:0 0 6px;font-size:15px;">
+                        <strong>What AI shopping agents can read from this store right now: <?php echo esc_html((int) $scan['score']); ?>/100</strong>
+                    </p>
+                    <p style="margin:0 0 10px;">
+                        <?php
+                        $sc = (int) $scan['score'];
+                        if ($sc >= 70) {
+                            esc_html_e('Good start. Connecting lets Pollen fill the remaining gaps product by product and prove which agents come back.', 'pollen-ai');
+                        } elseif ($sc >= 40) {
+                            esc_html_e('Agents can find you but are missing most of what they need to recommend you. Connecting fixes that, no API keys to copy.', 'pollen-ai');
+                        } else {
+                            esc_html_e('Agents can barely read this store today. Connecting is one click from here and Pollen does the rest.', 'pollen-ai');
+                        }
+                        ?>
+                    </p>
+                    <p style="margin:0;">
+                        <a href="<?php echo esc_url($connect_url . '?site=' . rawurlencode($host)); ?>" class="button button-primary" target="_blank" rel="noopener"><?php esc_html_e('Connect and fix it', 'pollen-ai'); ?></a>
+                        <a href="<?php echo esc_url(POLLEN_APP_URL . '/scan/' . rawurlencode($host)); ?>" class="button" target="_blank" rel="noopener" style="margin-left:6px;"><?php esc_html_e('See the full report', 'pollen-ai'); ?></a>
+                    </p>
+                </div>
+            <?php else : ?>
+                <div class="notice notice-warning inline"><p>
+                    No enriched products found yet. Connect your store to Pollen to start -
+                    one click, no API keys to copy.
+                </p></div>
+                <p><a href="<?php echo esc_url($connect_url . '?site=' . rawurlencode($host)); ?>" class="button button-primary" target="_blank" rel="noopener">
+                    Connect to Pollen
+                </a></p>
+            <?php endif; ?>
         <?php endif; ?>
 
         <?php
@@ -761,6 +960,16 @@ function pollen_render_settings_page() {
                     </label></td>
                 </tr>
                 <tr>
+                    <th scope="row">Personal AI agents</th>
+                    <td><label>
+                        <input type="checkbox" name="pollen_enable_poppy" value="yes"
+                            <?php checked(get_option('pollen_enable_poppy', 'yes'), 'yes'); ?> />
+                        Serve <code>/.well-known/poppy.json</code> so personal AI agents such as
+                        Meta&#8217;s Muse can find your product search. It points them to it; it
+                        does not rank your store
+                    </label></td>
+                </tr>
+                <tr>
                     <th scope="row">WebMCP</th>
                     <td><label>
                         <input type="checkbox" name="pollen_enable_webmcp" value="yes"
@@ -783,6 +992,14 @@ function pollen_render_settings_page() {
                         Report AI crawler visits and AI-assistant referrals to your Pollen
                         dashboard (bot name and page path only; never visitor personal data)
                     </label></td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e('Visible product details', 'pollen-ai'); ?></th>
+                    <td>
+                        <input type="checkbox" name="pollen_enable_details" value="yes"
+                            <?php checked(get_option('pollen_enable_details', 'yes'), 'yes'); ?> />
+                        <?php esc_html_e('Show Pollen\'s enriched facts as a Details list on product pages, so shoppers and AI agents that browse the page (Meta Muse, ChatGPT) can read them. Your own description is never changed.', 'pollen-ai'); ?>
+                    </td>
                 </tr>
             </table>
             <?php submit_button(); ?>

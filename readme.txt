@@ -2,9 +2,9 @@
 Contributors: elytronlabs
 Tags: ai, agents, seo, schema, llms.txt
 Requires at least: 6.3
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.7.1
+Stable tag: 1.7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -89,6 +89,22 @@ one-second timeout, and nothing blocks page rendering.
 4. Proof it works: AI visits on your store, what Pollen did recently, and the one thing that needs you.
 
 == Changelog ==
+
+= 1.7.4 =
+* New: serves `/.well-known/poppy.json` (Personal Agent Protocol 1.0) so personal AI agents such as Meta's Muse can find your store's product search. It is a pointer, not a ranking signal. Toggle under Settings, Pollen.
+* Tested with WordPress 7.2 and WooCommerce 11.3.
+* Uninstall now also removes the product details and personal-agent settings.
+
+= 1.7.3 =
+* Product pages show Pollen's enriched facts as a visible Details list, so
+  AI agents that browse the page (Meta Muse, ChatGPT) can read them. Toggle
+  in Settings → Pollen. Your own description is never changed.
+* AI visit analytics now recognise Meta's web indexer, the crawler seen
+  before Muse browses a store.
+
+= 1.7.2 =
+* The Pollen settings page now shows your store's free AI-readiness score
+  before you connect anything, with a link to the full report.
 
 = 1.7.1 =
 * The plugin now activates on any WordPress site and guides you to install
